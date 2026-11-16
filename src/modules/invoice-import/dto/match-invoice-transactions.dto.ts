@@ -5,7 +5,7 @@ import {
   IsNotEmpty,
   IsNumber,
   IsString,
-  Min,
+  NotEquals,
   ValidateNested,
 } from 'class-validator';
 
@@ -14,8 +14,9 @@ export class MatchInvoiceItemDto {
   @IsNotEmpty({ message: 'O nome é obrigatório' })
   name: string;
 
+  /** Estornos e créditos vêm negativos na fatura, então só zero é inválido */
   @IsNumber()
-  @Min(0.01, { message: 'O valor deve ser maior que 0' })
+  @NotEquals(0, { message: 'O valor não pode ser zero' })
   value: number;
 
   @IsDateString()

@@ -43,6 +43,11 @@ export class AllExceptionsFilter implements ExceptionFilter {
         `Erro não tratado em ${request.method} ${request.url}`,
         exception instanceof Error ? exception.stack : String(exception),
       );
+    } else if (status >= 400 && status < 500) {
+      // 4xx não vai ao Sentry (é erro esperado), mas precisa aparecer nos logs da Vercel.
+      this.logger.warn(
+        `Requisição rejeitada (${status}) em ${request.method} ${request.url}: ${this.extractUserMessage(payload, status)}`,
+      );
     }
 
     response

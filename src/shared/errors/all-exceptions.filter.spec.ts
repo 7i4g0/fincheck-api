@@ -61,6 +61,36 @@ describe('AllExceptionsFilter', () => {
     );
   });
 
+  test('logs client errors as warnings so validation failures show up in the logs', () => {
+    const warn = jest
+      .spyOn(Logger.prototype, 'warn')
+      .mockImplementation(() => undefined);
+    const { host, status } = createHost('/credit-cards/abc/import/match');
+
+    filter.catch(
+      new HttpException(
+        {
+          statusCode: HttpStatus.BAD_REQUEST,
+          message: ['O valor não pode ser zero'],
+          error: 'Bad Request',
+        },
+        HttpStatus.BAD_REQUEST,
+      ),
+      host,
+    );
+
+    expect(status).toHaveBeenCalledWith(400);
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining(
+        'Requisição rejeitada (400) em POST /credit-cards/abc/import/match: O valor não pode ser zero',
+      ),
+    );
+    // O filtro delega o alerta; o ErrorAlertService decide que 400 não gera e-mail.
+    expect(errorAlert.notify).toHaveBeenCalledWith(
+      expect.objectContaining({ status: 400 }),
+    );
+  });
+
   test('treats unexpected errors as 500', () => {
     const { host, status } = createHost('/users');
 
