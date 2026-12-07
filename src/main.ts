@@ -12,6 +12,7 @@ const FRONTEND_ORIGIN = process.env.FRONTEND_URL || 'http://localhost:5173';
 
 // Creating the express instance correctly
 const expressApp = express();
+let appPromise: ReturnType<typeof bootstrap> | undefined;
 
 async function bootstrap() {
   try {
@@ -54,7 +55,14 @@ if (process.env.NODE_ENV !== 'production') {
 
 // For Vercel
 export default async function handler(req: any, res: any) {
-  const app = await bootstrap();
+  // Reaproveita a aplicação nas invocações quentes da função serverless.
+  // Sem isso, cada requisição recria todos os módulos e conexões do NestJS.
+  appPromise ??= bootstrap().catch((error) => {
+    appPromise = undefined;
+    throw error;
+  });
+
+  const app = await appPromise;
   const instance = app.getHttpAdapter().getInstance();
   return instance(req, res);
 }

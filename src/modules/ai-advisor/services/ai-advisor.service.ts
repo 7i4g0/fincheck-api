@@ -13,8 +13,11 @@ import { ChatMessageDto } from '../dto/chat-message.dto';
 import { FinancialContextService } from './financial-context.service';
 
 const MAX_HISTORY_MESSAGES = 20;
-const REQUEST_TIMEOUT_MS = 60_000;
-const MAX_RETRIES = 1;
+// A função da Vercel tem 60s para concluir. A chamada ao provedor precisa
+// terminar antes disso para que a API consiga devolver um 504 próprio,
+// passando pelo filtro global, Sentry e cabeçalhos CORS.
+const REQUEST_TIMEOUT_MS = 40_000;
+const MAX_RETRIES = 0;
 
 const UNAVAILABLE_MESSAGE =
   'A Mainha está indisponível neste momento. Tente novamente em alguns minutos.';
