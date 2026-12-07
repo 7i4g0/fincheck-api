@@ -110,6 +110,21 @@ describe('AiAdvisorService', () => {
     expect(error.getStatus()).toBe(504);
   });
 
+  test('returns 504 when building the financial context exceeds its deadline', async () => {
+    jest.useFakeTimers();
+    financialContext.buildContext.mockReturnValue(new Promise(() => undefined));
+
+    const pendingChat = service.chat('user-1', dto).catch((error) => error);
+    await jest.advanceTimersByTimeAsync(15_000);
+    const error = await pendingChat;
+
+    expect(error).toBeInstanceOf(HttpException);
+    expect(error.getStatus()).toBe(504);
+    expect(createMessage).not.toHaveBeenCalled();
+
+    jest.useRealTimers();
+  });
+
   test('rejects when the model returns no text content', async () => {
     createMessage.mockResolvedValue({
       content: [],

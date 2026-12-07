@@ -13,10 +13,10 @@ import { ChatMessageDto } from '../dto/chat-message.dto';
 import { FinancialContextService } from './financial-context.service';
 
 const MAX_HISTORY_MESSAGES = 20;
-// A função da Vercel tem 60s para concluir. A chamada ao provedor precisa
-// terminar antes disso para que a API consiga devolver um 504 próprio,
-// passando pelo filtro global, Sentry e cabeçalhos CORS.
-const REQUEST_TIMEOUT_MS = 40_000;
+// Cada etapa precisa terminar antes do limite total da função da Vercel.
+// O contexto roda antes da Anthropic, portanto limitar apenas o SDK não basta.
+const FINANCIAL_CONTEXT_TIMEOUT_MS = 15_000;
+const REQUEST_TIMEOUT_MS = 30_000;
 const MAX_RETRIES = 0;
 
 const UNAVAILABLE_MESSAGE =
@@ -82,9 +82,11 @@ export class AiAdvisorService {
       day: 'numeric',
     });
 
-    const [financialContext] = await Promise.all([
+    const financialContext = await this.withTimeout(
       this.financialContextService.buildContext(userId, month, year),
-    ]);
+      FINANCIAL_CONTEXT_TIMEOUT_MS,
+      'Tempo limite ao montar o contexto financeiro',
+    );
 
     const systemPrompt = `${SYSTEM_PROMPT}\n\nData atual: ${formattedDate}\n\n${financialContext}`;
 
@@ -179,5 +181,34 @@ export class AiAdvisorService {
     }
 
     return error instanceof Error ? error.message : String(error);
+  }
+
+  private async withTimeout<T>(
+    operation: Promise<T>,
+    timeoutMs: number,
+    causeMessage: string,
+  ): Promise<T> {
+    let timeout: NodeJS.Timeout | undefined;
+
+    try {
+      return await Promise.race([
+        operation,
+        new Promise<never>((_, reject) => {
+          timeout = setTimeout(
+            () =>
+              reject(
+                new HttpException(
+                  'A Mainha demorou demais para responder. Tente novamente.',
+                  HttpStatus.GATEWAY_TIMEOUT,
+                  { cause: new Error(causeMessage) },
+                ),
+              ),
+            timeoutMs,
+          );
+        }),
+      ]);
+    } finally {
+      if (timeout) clearTimeout(timeout);
+    }
   }
 }
