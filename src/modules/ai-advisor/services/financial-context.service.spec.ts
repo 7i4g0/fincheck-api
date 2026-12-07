@@ -81,19 +81,80 @@ describe('FinancialContextService', () => {
         categoryId: null,
         creditCardId: null,
       },
-    ]);
-    creditCardTransactionsRepo.findMany.mockResolvedValue([
       {
-        name: 'Supermercado',
-        value: 300,
-        date: new Date('2026-08-12T00:00:00.000Z'),
-        installments: 1,
-        currentInstallment: 1,
-        categoryId: 'food',
-        creditCard: { name: 'Cartão principal' },
+        name: 'Academia',
+        value: 100,
+        type: 'EXPENSE',
+        date: new Date('2026-08-14T00:00:00.000Z'),
+        categoryId: null,
+        creditCardId: null,
       },
     ]);
+    creditCardTransactionsRepo.findMany.mockImplementation(({ where }) => {
+      if (where?.OR) {
+        return Promise.resolve([
+          {
+            name: 'Notebook (3/10)',
+            value: 250,
+            date: new Date('2026-08-12T00:00:00.000Z'),
+            installments: 10,
+            currentInstallment: 3,
+            installmentGroupId: 'notebook-group',
+            creditCard: { name: 'Cartão principal' },
+          },
+          {
+            name: 'Notebook (4/10)',
+            value: 250,
+            date: new Date('2026-09-12T00:00:00.000Z'),
+            installments: 10,
+            currentInstallment: 4,
+            installmentGroupId: 'notebook-group',
+            creditCard: { name: 'Cartão principal' },
+          },
+          {
+            name: 'Notebook (5/10)',
+            value: 250,
+            date: new Date('2026-10-12T00:00:00.000Z'),
+            installments: 10,
+            currentInstallment: 5,
+            installmentGroupId: 'notebook-group',
+            creditCard: { name: 'Cartão principal' },
+          },
+          {
+            name: 'Curso - Parcela 4/12',
+            value: 80,
+            date: new Date('2026-08-20T00:00:00.000Z'),
+            installments: 1,
+            currentInstallment: 1,
+            installmentGroupId: null,
+            creditCard: { name: 'Cartão principal' },
+          },
+        ]);
+      }
 
+      return Promise.resolve([
+        {
+          name: 'Supermercado',
+          value: 300,
+          date: new Date('2026-08-12T00:00:00.000Z'),
+          installments: 1,
+          currentInstallment: 1,
+          installmentGroupId: null,
+          categoryId: 'food',
+          creditCard: { name: 'Cartão principal' },
+        },
+        {
+          name: 'Academia',
+          value: 100,
+          date: new Date('2026-08-15T00:00:00.000Z'),
+          installments: 1,
+          currentInstallment: 1,
+          installmentGroupId: null,
+          categoryId: null,
+          creditCard: { name: 'Cartão principal' },
+        },
+      ]);
+    });
     const context = await service.buildContext('user-1', 8, 2026);
 
     expect(context).toContain(
@@ -106,7 +167,24 @@ describe('FinancialContextService', () => {
     expect(context).toContain(
       'movimentação de quitação, não somada novamente às despesas',
     );
-    expect(context).toContain('Despesas totais: R$ 300,00');
+    expect(context).toContain('Despesas totais: R$ 500,00');
+    expect(context).toContain('ITENS COM MAIOR GASTO NOS ÚLTIMOS 12 MESES');
+    expect(context).toContain('Aluguel antigo: R$ 500,00');
+    expect(context).toContain('PARCELAMENTOS EM ABERTO');
+    expect(context).toContain(
+      'Notebook (Cartão principal): parcela atual 3/10',
+    );
+    expect(context).toContain('faltam 3 parcela(s), incluindo a atual');
+    expect(context).toContain('saldo restante R$ 750,00');
+    expect(context).toContain('Curso (Cartão principal): parcela atual 4/12');
+    expect(context).toContain('faltam 9 parcela(s), incluindo a atual');
+    expect(context).toContain('POSSÍVEIS LANÇAMENTOS DUPLICADOS');
+    expect(context).toContain('Academia: R$ 100,00 repetido 2 vezes');
+    expect(context).toContain(
+      'origens: conta bancária, cartão Cartão principal',
+    );
+    expect(context).toContain('PROJEÇÃO PARA OS PRÓXIMOS 3 MESES');
+    expect(context).toContain('parcelas já contratadas R$ 330,00');
 
     expect(transactionsRepo.findMany).toHaveBeenCalledWith(
       expect.objectContaining({

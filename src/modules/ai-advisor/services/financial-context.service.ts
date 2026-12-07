@@ -7,6 +7,8 @@ import { CreditCardsRepository } from '../../../shared/database/repositories/cre
 import { TransactionsRepository } from '../../../shared/database/repositories/transactions.repositories';
 
 const FINANCIAL_CONTEXT_MONTHS = 12;
+const PROJECTION_MONTHS = 3;
+const DUPLICATE_WINDOW_DAYS = 3;
 
 @Injectable()
 export class FinancialContextService {
@@ -302,11 +304,13 @@ export class FinancialContextService {
       { month: 'long', timeZone: 'UTC' },
     );
 
-    const [accounts, creditCards, history] = await Promise.all([
-      this.getBankAccounts(userId),
-      this.getCreditCards(userId),
-      this.getFinancialHistory(userId, month, year, FINANCIAL_CONTEXT_MONTHS),
-    ]);
+    const [accounts, creditCards, history, openInstallments] =
+      await Promise.all([
+        this.getBankAccounts(userId),
+        this.getCreditCards(userId),
+        this.getFinancialHistory(userId, month, year, FINANCIAL_CONTEXT_MONTHS),
+        this.getOpenInstallments(userId, month, year),
+      ]);
 
     const transactions = history.filter(
       (transaction) =>
@@ -348,6 +352,16 @@ export class FinancialContextService {
       month,
       year,
       FINANCIAL_CONTEXT_MONTHS,
+    );
+    const topSpendingItems = this.buildSpendingByItem(history);
+    const duplicateCandidates = this.findDuplicateCandidates(history);
+    const installmentCommitments =
+      this.buildInstallmentCommitments(openInstallments);
+    const projection = this.buildProjection(
+      trend,
+      installmentCommitments,
+      month,
+      year,
     );
 
     const lines: string[] = [
@@ -439,6 +453,45 @@ export class FinancialContextService {
 
     lines.push(
       '',
+      `--- ITENS COM MAIOR GASTO NOS ÚLTIMOS ${FINANCIAL_CONTEXT_MONTHS} MESES ---`,
+    );
+    if (topSpendingItems.length > 0) {
+      for (const item of topSpendingItems.slice(0, 10)) {
+        lines.push(
+          `  ${item.name}: ${brl(item.total)} em ${item.occurrences} lançamento(s) | média ${brl(item.average)}`,
+        );
+      }
+    } else {
+      lines.push('Sem despesas no período.');
+    }
+
+    lines.push('', '--- PARCELAMENTOS EM ABERTO ---');
+    if (installmentCommitments.length > 0) {
+      for (const installment of installmentCommitments) {
+        lines.push(
+          `  ${installment.name} (${installment.creditCard}): parcela atual ${installment.currentInstallment}/${installment.installments} de ${brl(installment.installmentValue)} | faltam ${installment.remainingInstallments} parcela(s), incluindo a atual | saldo restante ${brl(installment.remainingValue)} | última prevista em ${installment.lastInstallmentDate.toLocaleDateString('pt-BR', { timeZone: 'UTC' })}`,
+        );
+      }
+    } else {
+      lines.push('Nenhum parcelamento em aberto identificado no período.');
+    }
+
+    lines.push('', '--- POSSÍVEIS LANÇAMENTOS DUPLICADOS ---');
+    if (duplicateCandidates.length > 0) {
+      lines.push(
+        'Os grupos abaixo são apenas candidatos e devem ser conferidos antes de qualquer exclusão:',
+      );
+      for (const duplicate of duplicateCandidates.slice(0, 10)) {
+        lines.push(
+          `  ${duplicate.name}: ${brl(duplicate.value)} repetido ${duplicate.occurrences} vezes entre ${duplicate.firstDate.toLocaleDateString('pt-BR', { timeZone: 'UTC' })} e ${duplicate.lastDate.toLocaleDateString('pt-BR', { timeZone: 'UTC' })} | origens: ${duplicate.origins.join(', ')}`,
+        );
+      }
+    } else {
+      lines.push('Nenhum candidato forte a duplicidade encontrado.');
+    }
+
+    lines.push(
+      '',
       `--- HISTÓRICO MENSAL CONSOLIDADO (últimos ${FINANCIAL_CONTEXT_MONTHS} meses) ---`,
     );
     for (const t of trend) {
@@ -448,6 +501,21 @@ export class FinancialContextService {
       );
       lines.push(
         `${mn}/${t.year}: receitas ${brl(t.income)} | despesas fora do cartão ${brl(t.accountExpense)} | cartão ${brl(t.creditCardExpense)} | despesas totais ${brl(t.expense)} | resultado ${brl(t.income - t.expense)}`,
+      );
+    }
+
+    lines.push(
+      '',
+      `--- PROJEÇÃO PARA OS PRÓXIMOS ${PROJECTION_MONTHS} MESES ---`,
+      `Base histórica: média dos ${projection.baseMonths} meses concluídos anteriores a ${monthName}/${year}. A projeção usa a média histórica e nunca considera no cartão um valor menor que as parcelas já contratadas.`,
+      `Médias mensais: receitas ${brl(projection.averageIncome)} | despesas fora do cartão ${brl(projection.averageAccountExpense)} | cartão ${brl(projection.averageCreditCardExpense)}.`,
+    );
+    for (const period of projection.periods) {
+      const projectedMonthName = new Date(
+        Date.UTC(period.year, period.month - 1, 1),
+      ).toLocaleString('pt-BR', { month: 'long', timeZone: 'UTC' });
+      lines.push(
+        `${projectedMonthName}/${period.year}: receitas estimadas ${brl(period.income)} | despesas estimadas ${brl(period.expense)} | parcelas já contratadas ${brl(period.committedInstallments)} | resultado estimado ${brl(period.result)}`,
       );
     }
 
@@ -556,6 +624,7 @@ export class FinancialContextService {
             date: true,
             installments: true,
             currentInstallment: true,
+            installmentGroupId: true,
             categoryId: true,
             creditCard: { select: { name: true } },
           },
@@ -580,6 +649,7 @@ export class FinancialContextService {
         creditCard: null,
         installments: 1,
         currentInstallment: 1,
+        installmentGroupId: null,
       })),
       ...creditCardTransactions.map((transaction) => ({
         ...transaction,
@@ -665,5 +735,336 @@ export class FinancialContextService {
         expense: accountExpense + creditCardExpense,
       };
     });
+  }
+
+  private buildSpendingByItem(
+    history: Awaited<
+      ReturnType<FinancialContextService['getFinancialHistory']>
+    >,
+  ) {
+    const items = new Map<
+      string,
+      { name: string; total: number; occurrences: number }
+    >();
+
+    for (const transaction of history) {
+      if (
+        transaction.type !== 'EXPENSE' ||
+        transaction.isCreditCardInvoicePayment
+      ) {
+        continue;
+      }
+
+      const key = this.normalizeTransactionName(transaction.name);
+      if (!key) continue;
+
+      const current = items.get(key) ?? {
+        name: this.removeInstallmentSuffix(transaction.name),
+        total: 0,
+        occurrences: 0,
+      };
+      current.total += transaction.value;
+      current.occurrences += 1;
+      items.set(key, current);
+    }
+
+    return [...items.values()]
+      .map((item) => ({
+        ...item,
+        average: item.total / item.occurrences,
+      }))
+      .sort((a, b) => b.total - a.total);
+  }
+
+  private findDuplicateCandidates(
+    history: Awaited<
+      ReturnType<FinancialContextService['getFinancialHistory']>
+    >,
+  ) {
+    const expenses = history.filter(
+      (transaction) =>
+        transaction.type === 'EXPENSE' &&
+        !transaction.isCreditCardInvoicePayment,
+    );
+    const groups = new Map<
+      string,
+      {
+        name: string;
+        value: number;
+        transactions: typeof expenses;
+      }
+    >();
+
+    for (const transaction of expenses) {
+      const normalizedName = this.normalizeTransactionName(transaction.name);
+      if (!normalizedName) continue;
+      const key = `${normalizedName}|${transaction.value.toFixed(2)}`;
+      const group = groups.get(key) ?? {
+        name: this.removeInstallmentSuffix(transaction.name),
+        value: transaction.value,
+        transactions: [],
+      };
+      group.transactions.push(transaction);
+      groups.set(key, group);
+    }
+
+    return [...groups.values()]
+      .flatMap((group) => {
+        const sorted = [...group.transactions].sort(
+          (a, b) => a.date.getTime() - b.date.getTime(),
+        );
+        const clusters: (typeof sorted)[] = [];
+
+        for (const transaction of sorted) {
+          const cluster = clusters.at(-1);
+          const previous = cluster?.at(-1);
+          const distanceInDays = previous
+            ? Math.abs(transaction.date.getTime() - previous.date.getTime()) /
+              86_400_000
+            : Infinity;
+
+          if (cluster && distanceInDays <= DUPLICATE_WINDOW_DAYS) {
+            cluster.push(transaction);
+          } else {
+            clusters.push([transaction]);
+          }
+        }
+
+        return clusters
+          .filter((cluster) => cluster.length > 1)
+          .map((cluster) => ({
+            name: group.name,
+            value: group.value,
+            occurrences: cluster.length,
+            firstDate: cluster[0].date,
+            lastDate: cluster[cluster.length - 1].date,
+            origins: [
+              ...new Set(
+                cluster.map((transaction) =>
+                  transaction.source === 'CREDIT_CARD'
+                    ? `cartão ${transaction.creditCard}`
+                    : 'conta bancária',
+                ),
+              ),
+            ],
+          }));
+      })
+      .sort((a, b) => b.value * b.occurrences - a.value * a.occurrences);
+  }
+
+  private buildInstallmentCommitments(
+    openInstallments: Awaited<
+      ReturnType<FinancialContextService['getOpenInstallments']>
+    >,
+  ) {
+    const groups = new Map<string, Array<(typeof openInstallments)[number]>>();
+
+    for (const transaction of openInstallments) {
+      const installmentInfo = this.getInstallmentInfo(transaction);
+      if (!installmentInfo) continue;
+      const key =
+        transaction.installmentGroupId ??
+        `${transaction.creditCard}|${this.normalizeTransactionName(transaction.name)}|${installmentInfo.installments}`;
+      const group = groups.get(key) ?? [];
+      group.push(transaction);
+      groups.set(key, group);
+    }
+
+    return [...groups.values()]
+      .map((transactions) => {
+        const sorted = [...transactions].sort(
+          (a, b) =>
+            this.getInstallmentInfo(a)!.currentInstallment -
+            this.getInstallmentInfo(b)!.currentInstallment,
+        );
+        const current = sorted[0];
+        const last = sorted[sorted.length - 1];
+        const currentInfo = this.getInstallmentInfo(current)!;
+        const isImportedInstallment = current.installments <= 1;
+        const remainingInstallments = isImportedInstallment
+          ? currentInfo.installments - currentInfo.currentInstallment + 1
+          : sorted.length;
+        const lastInstallmentDate = isImportedInstallment
+          ? this.addUtcMonths(current.date, remainingInstallments - 1)
+          : last.date;
+
+        return {
+          name: this.removeInstallmentSuffix(current.name),
+          creditCard: current.creditCard,
+          installments: currentInfo.installments,
+          currentInstallment: currentInfo.currentInstallment,
+          installmentValue: current.value,
+          remainingInstallments,
+          remainingValue: isImportedInstallment
+            ? current.value * remainingInstallments
+            : sorted.reduce((sum, transaction) => sum + transaction.value, 0),
+          firstInstallmentDate: current.date,
+          lastInstallmentDate,
+        };
+      })
+      .sort((a, b) => b.remainingValue - a.remainingValue);
+  }
+
+  private async getOpenInstallments(
+    userId: string,
+    month: number,
+    year: number,
+  ) {
+    const transactions = await this.creditCardTransactionsRepo.findMany({
+      where: {
+        userId,
+        OR: [
+          { installments: { gt: 1 } },
+          { name: { contains: 'Parcela', mode: 'insensitive' } },
+        ],
+        date: { gte: new Date(Date.UTC(year, month - 1, 1)) },
+      },
+      select: {
+        name: true,
+        value: true,
+        date: true,
+        installments: true,
+        currentInstallment: true,
+        installmentGroupId: true,
+        creditCard: { select: { name: true } },
+      },
+      orderBy: { date: 'asc' },
+    });
+
+    return transactions
+      .map((transaction) => ({
+        ...transaction,
+        creditCard: transaction.creditCard.name,
+      }))
+      .filter((transaction) => this.getInstallmentInfo(transaction) !== null);
+  }
+
+  private buildProjection(
+    trend: ReturnType<FinancialContextService['buildMonthlyTrend']>,
+    installmentCommitments: ReturnType<
+      FinancialContextService['buildInstallmentCommitments']
+    >,
+    month: number,
+    year: number,
+  ) {
+    const completedMonths = trend.slice(0, -1);
+    const baseMonths = Math.max(completedMonths.length, 1);
+    const average = (
+      field: 'income' | 'accountExpense' | 'creditCardExpense',
+    ) =>
+      completedMonths.reduce((sum, period) => sum + period[field], 0) /
+      baseMonths;
+    const averageIncome = average('income');
+    const averageAccountExpense = average('accountExpense');
+    const averageCreditCardExpense = average('creditCardExpense');
+
+    const periods = Array.from({ length: PROJECTION_MONTHS }, (_, index) => {
+      const date = new Date(Date.UTC(year, month + index, 1));
+      const projectedMonth = date.getUTCMonth() + 1;
+      const projectedYear = date.getUTCFullYear();
+      const committedInstallments = installmentCommitments.reduce(
+        (sum, installment) => {
+          const lastDate = installment.lastInstallmentDate;
+          const firstDate = installment.firstInstallmentDate;
+          if (
+            firstDate.getUTCFullYear() > projectedYear ||
+            (firstDate.getUTCFullYear() === projectedYear &&
+              firstDate.getUTCMonth() + 1 > projectedMonth) ||
+            lastDate.getUTCFullYear() < projectedYear ||
+            (lastDate.getUTCFullYear() === projectedYear &&
+              lastDate.getUTCMonth() + 1 < projectedMonth)
+          ) {
+            return sum;
+          }
+          return sum + installment.installmentValue;
+        },
+        0,
+      );
+      const projectedCardExpense = Math.max(
+        averageCreditCardExpense,
+        committedInstallments,
+      );
+      const expense = averageAccountExpense + projectedCardExpense;
+
+      return {
+        month: projectedMonth,
+        year: projectedYear,
+        income: averageIncome,
+        expense,
+        committedInstallments,
+        result: averageIncome - expense,
+      };
+    });
+
+    return {
+      baseMonths: completedMonths.length,
+      averageIncome,
+      averageAccountExpense,
+      averageCreditCardExpense,
+      periods,
+    };
+  }
+
+  private normalizeTransactionName(name: string) {
+    return this.removeInstallmentSuffix(name)
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, ' ')
+      .trim();
+  }
+
+  private removeInstallmentSuffix(name: string) {
+    return name
+      .replace(/\s*\(\d+\/\d+\)\s*$/i, '')
+      .replace(/\s*-?\s*parcela\s+\d+\/\d+\s*$/i, '')
+      .trim();
+  }
+
+  private getInstallmentInfo(transaction: {
+    name: string;
+    installments: number;
+    currentInstallment: number;
+  }) {
+    if (transaction.installments > 1) {
+      return {
+        installments: transaction.installments,
+        currentInstallment: transaction.currentInstallment,
+      };
+    }
+
+    const match = transaction.name.match(
+      /(?:\(|parcela\s+)(\d+)\/(\d+)\)?\s*$/i,
+    );
+    if (!match) return null;
+
+    const currentInstallment = Number(match[1]);
+    const installments = Number(match[2]);
+    if (
+      !Number.isInteger(currentInstallment) ||
+      !Number.isInteger(installments) ||
+      currentInstallment < 1 ||
+      installments <= 1 ||
+      currentInstallment > installments
+    ) {
+      return null;
+    }
+
+    return { currentInstallment, installments };
+  }
+
+  private addUtcMonths(date: Date, months: number) {
+    const targetMonth = date.getUTCMonth() + months;
+    const lastDay = new Date(
+      Date.UTC(date.getUTCFullYear(), targetMonth + 1, 0),
+    ).getUTCDate();
+
+    return new Date(
+      Date.UTC(
+        date.getUTCFullYear(),
+        targetMonth,
+        Math.min(date.getUTCDate(), lastDay),
+      ),
+    );
   }
 }
