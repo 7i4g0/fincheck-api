@@ -68,6 +68,7 @@ export class AiAdvisorService {
     userId: string,
     dto: ChatMessageDto,
   ): Promise<{ message: string }> {
+    const requestStartedAt = Date.now();
     const timezone = dto.timezone ?? 'America/Sao_Paulo';
     const now = new Date(
       new Date().toLocaleString('en-US', { timeZone: timezone }),
@@ -82,11 +83,24 @@ export class AiAdvisorService {
       day: 'numeric',
     });
 
-    const financialContext = await this.withTimeout(
-      this.financialContextService.buildContext(userId, month, year),
-      FINANCIAL_CONTEXT_TIMEOUT_MS,
-      'Tempo limite ao montar o contexto financeiro',
-    );
+    const contextStartedAt = Date.now();
+    let financialContext: string;
+
+    try {
+      financialContext = await this.withTimeout(
+        this.financialContextService.buildContext(userId, month, year),
+        FINANCIAL_CONTEXT_TIMEOUT_MS,
+        'Tempo limite ao montar o contexto financeiro',
+      );
+      this.logger.log(
+        `AI Advisor contexto concluído em ${Date.now() - contextStartedAt}ms`,
+      );
+    } catch (error) {
+      this.logger.error(
+        `AI Advisor falhou no contexto após ${Date.now() - contextStartedAt}ms (total ${Date.now() - requestStartedAt}ms): ${this.describeError(error)}`,
+      );
+      throw error;
+    }
 
     const systemPrompt = `${SYSTEM_PROMPT}\n\nData atual: ${formattedDate}\n\n${financialContext}`;
 
@@ -95,6 +109,7 @@ export class AiAdvisorService {
       .map((m) => ({ role: m.role, content: m.content }));
 
     let response: Anthropic.Message;
+    const providerStartedAt = Date.now();
 
     try {
       response = await this.anthropic.messages.create({
@@ -103,7 +118,13 @@ export class AiAdvisorService {
         system: systemPrompt,
         messages,
       });
+      this.logger.log(
+        `AI Advisor Anthropic concluída em ${Date.now() - providerStartedAt}ms (total ${Date.now() - requestStartedAt}ms)`,
+      );
     } catch (error) {
+      this.logger.error(
+        `AI Advisor falhou na Anthropic após ${Date.now() - providerStartedAt}ms (total ${Date.now() - requestStartedAt}ms)`,
+      );
       throw this.buildChatException(error);
     }
 

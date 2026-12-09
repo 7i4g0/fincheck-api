@@ -24,6 +24,13 @@ async function bootstrap() {
     console.log('App created successfully');
 
     app.use(cookieParser());
+    app.use((_req, res, next) => {
+      const commit = process.env.VERCEL_GIT_COMMIT_SHA;
+      if (commit) {
+        res.setHeader('X-Deployment-Commit', commit.slice(0, 7));
+      }
+      next();
+    });
     app.useGlobalPipes(new ValidationPipe());
     app.enableCors({
       origin: FRONTEND_ORIGIN,
