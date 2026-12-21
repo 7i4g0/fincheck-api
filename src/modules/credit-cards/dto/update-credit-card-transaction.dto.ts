@@ -5,7 +5,7 @@ import {
   IsOptional,
   IsString,
   IsUUID,
-  Min,
+  NotEquals,
 } from 'class-validator';
 
 export class UpdateCreditCardTransactionDto {
@@ -15,7 +15,7 @@ export class UpdateCreditCardTransactionDto {
   name?: string;
 
   @IsNumber()
-  @Min(0.01, { message: 'O valor deve ser maior que 0' })
+  @NotEquals(0, { message: 'O valor não pode ser zero' })
   @IsOptional()
   value?: number;
 

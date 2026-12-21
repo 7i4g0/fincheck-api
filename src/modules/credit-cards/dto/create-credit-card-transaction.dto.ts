@@ -7,6 +7,7 @@ import {
   IsString,
   IsUUID,
   Min,
+  NotEquals,
 } from 'class-validator';
 
 export class CreateCreditCardTransactionDto {
@@ -16,7 +17,7 @@ export class CreateCreditCardTransactionDto {
 
   @IsNumber()
   @IsNotEmpty({ message: 'O valor é obrigatório' })
-  @Min(0.01, { message: 'O valor deve ser maior que 0' })
+  @NotEquals(0, { message: 'O valor não pode ser zero' })
   value: number;
 
   @IsDateString()

@@ -92,6 +92,22 @@ describe('InvoiceService open charges', () => {
     );
   });
 
+  test('subtracts refunds from the invoice total and used limit', async () => {
+    creditCardTransactionsRepo.findMany.mockResolvedValue([
+      { value: 200, date: new Date('2026-08-10T12:00:00.000Z') },
+      { value: -50, date: new Date('2026-08-15T12:00:00.000Z') },
+      { value: 80, date: new Date('2026-09-10T12:00:00.000Z') },
+    ]);
+
+    await expect(
+      service.getOpenChargeTotals('user-1', 'card-1', 2),
+    ).resolves.toEqual({
+      currentInvoiceTotal: 150,
+      futureTotal: 80,
+      usedLimit: 230,
+    });
+  });
+
   test('does not treat past invoices as open charges', async () => {
     creditCardTransactionsRepo.findMany.mockResolvedValue([
       { value: 50, date: new Date('2026-08-15T12:00:00.000Z') },

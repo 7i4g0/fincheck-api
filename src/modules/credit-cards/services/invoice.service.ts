@@ -283,8 +283,9 @@ export class InvoiceService {
       creditCard.dueDay,
     );
 
-    if (total === 0) {
-      // If the total is zero, try to delete the invoice transaction if it exists
+    if (total <= 0) {
+      // A zero or credit balance does not debit the linked bank account.
+      // Remove a previously generated invoice transaction if it exists.
       const existingInvoice = await this.transactionsRepo.findFirst({
         where: {
           creditCardId,

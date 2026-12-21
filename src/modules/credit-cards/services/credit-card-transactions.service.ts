@@ -1,6 +1,6 @@
 import { CreditCardTransactionsRepository } from '../../../shared/database/repositories/credit-card-transactions.repositories';
 import { CreditCardsRepository } from '../../../shared/database/repositories/credit-cards.repositories';
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import { CreateCreditCardTransactionDto } from '../dto/create-credit-card-transaction.dto';
 import { UpdateCreditCardTransactionDto } from '../dto/update-credit-card-transaction.dto';
@@ -45,6 +45,12 @@ export class CreditCardTransactionsService {
     } = createDto;
 
     await this.verifyCreditCardOwnership.validate(userId, creditCardId);
+
+    if (value < 0 && installments > 1) {
+      throw new BadRequestException(
+        'Créditos e estornos não podem ser parcelados.',
+      );
+    }
 
     // Get the card to get the closing day
     const creditCard = await this.creditCardsRepo.findFirst({
@@ -183,6 +189,16 @@ export class CreditCardTransactionsService {
 
     if (!transaction) {
       throw new NotFoundException('Transação não encontrada.');
+    }
+
+    if (
+      updateDto.value !== undefined &&
+      updateDto.value < 0 &&
+      transaction.installmentGroupId
+    ) {
+      throw new BadRequestException(
+        'Uma parcela de compra não pode ser convertida em crédito ou estorno.',
+      );
     }
 
     const oldDate = transaction.date;
